@@ -18,7 +18,7 @@
     const ENSURE_RATE = 1.0; // seconds between checks that our Esc-menu button still exists
 
     // Used when smack_config.js is missing a key.
-    const DEFAULTS = { enabled: true, debug: true };
+    const DEFAULTS = { enabled: true, debug: false, probe: false };
     const CHANCE_STEP = 10;
 
     const COLORS = {
@@ -291,6 +291,7 @@
         makeHeading(body, 'General');
         makeToggle(body, 'SmackChat', 'enabled');
         makeToggle(body, 'Debug log (console)', 'debug');
+        makeToggle(body, 'Objective probe (testing)', 'probe');
     }
 
     const HOW_TEXT = {

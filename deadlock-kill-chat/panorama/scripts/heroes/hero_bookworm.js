@@ -5,6 +5,16 @@ $.SmackChatHeroes.register({
     name: 'Paige',
     lines: [
         "???",
+        "Oh my god I'm so sorry.",
+        "I thought you guys were trained killers?",
+        "Aww, what happened buddy?",
+        "I was nervous before, but not after that conflict.",
+        "Imagine the stories they'll tell about your bravery...and ignorance!",
+        "I guess some people are just beyond saving...",
+        "Take this time to step back, relax, and read a 'How to Play' book.",
+        "I've brought a ton of books with me. You can borrow one that lists hobbies!",
+        "I finished my chapter while I was fighting you. Thank you for that.",
+        "What do you think is safer? Book club or fighting you? I would pick that latter.",
     ],
     // Percent chance (0-100) of using a victim's vsHero lines instead of the generic ones,
     // when that victim has some. `default` covers every victim; add e.g. `hero_lash: 70,`

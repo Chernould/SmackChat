@@ -1,7 +1,9 @@
 // SmackChat objective probe -- DEBUG ONLY, never sends anything.
 //
 // Logs what the stock HUD exposes about objectives so we can decide how to build objective
-// lines. Runs only while setting `debug` is on. Read the console for "[SmackChat probe] ...".
+// lines. Runs only while setting `probe` is on (off by default; separate from `debug` because
+// it does extra HUD work, e.g. a whole-HUD name search, that can stutter). Read the console for
+// "[SmackChat probe] ...".
 //
 // Watches (all from the decompiled stock layouts, none confirmed in-game yet):
 //   1. CitadelObjectivesMap#ObjectivesMap (citadel_hud_top_bar.xml): one icon per objective,
@@ -80,10 +82,10 @@
         searchedToasts: false, huntedNames: {}, eventMembersLogged: false, localDumped: false,
         friendTeam: null };
 
-    function debugOn() {
+    function probeOn() {
         try {
-            if ($.SmackChatSettings) return !!$.SmackChatSettings.get('debug');
-            if ($.SmackChatConfig) return !!$.SmackChatConfig.debug;
+            if ($.SmackChatSettings) return !!$.SmackChatSettings.get('probe');
+            if ($.SmackChatConfig) return !!$.SmackChatConfig.probe;
         } catch (e) {}
         return false;
     }
@@ -394,7 +396,7 @@
 
     function tick() {
         if (!valid(CTX) || store[STORE_KEY] !== GENERATION) return;
-        if (debugOn()) {
+        if (probeOn()) {
             const steps = [checkMap,
                 () => watchChildren(resolveFeed(), 'team event', FEED_CLASSES, 5),
                 () => watchChildren(resolveToasts(), 'announcement', FEED_CLASSES, 5),
@@ -407,6 +409,6 @@
         $.Schedule(POLL, tick);
     }
 
-    log('loaded (sends nothing; active while debug is on)');
+    log('loaded (sends nothing; active while setting probe is on)');
     tick();
 })();

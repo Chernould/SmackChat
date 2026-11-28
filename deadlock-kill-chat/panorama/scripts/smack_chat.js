@@ -35,6 +35,12 @@
         // whatever channel happens to be open (useful to isolate a broken OPEN_COMMANDS list).
         REQUIRE_ALL_TARGET: true,
 
+        // Seconds between picking a line and opening chat. A kill frame is already busy (kill
+        // sound, announcer, kill feed); opening the chat box on top of it can cause a visible
+        // hitch, so the send waits until those are out of the way. A kill arriving during this
+        // wait is dropped, same as one arriving mid-send.
+        SEND_DELAY: 0.2,
+
         // User-facing settings (on/off, debug) are in smack_config.js
         // and can be changed per match from the Esc menu panel -- read them with setting().
     };
@@ -73,7 +79,7 @@
     };
 
     function log(message) {
-        if (!setting('debug', true)) return;
+        if (!setting('debug', false)) return;
         try {
             $.Msg('[SmackChat] ' + message);
         } catch (e) {}
@@ -258,6 +264,7 @@
     }
 
     function beginSend() {
+        if (isRetired()) return;
         State.sending = true;
         State.attempt = 0;
         State.readyStreak = 0;
@@ -368,7 +375,8 @@
         const image = findIn(badge, 'HeroImage');
         const candidates = [image, badge, killPanel];
 
-        if (setting('debug', true)) {
+        // Debug only: these probes make ~150 calls into the game and several console writes.
+        if (setting('debug', false)) {
             log('victim probe ' + describePanel('panel', killPanel));
             log('victim probe ' + describePanel('badge', badge));
             log('victim probe ' + describePanel('image', image));
@@ -385,10 +393,26 @@
         return null;
     }
 
+    // The work for one kill is spread over frames so none of it lands in the frame the kill
+    // shows up in (which the game already fills with its own kill effects):
+    //   frame 0: scan() spots the kill and only flags it;
+    //   frame 1: onKill() -- settings, our hero, spectating;
+    //   frame 2: pickLine() -- victim hero, line;
+    //   +SEND_DELAY: beginSend() opens chat.
     function onKill(killPanel) {
+        if (isRetired()) return;
+
         // Master switch (smack_config.js, or the Esc menu panel for this match).
         if (!setting('enabled', true)) {
             log('mod switched off in settings, kill ignored');
+            return;
+        }
+
+        // No cooldown: every kill sends. The one exception is a kill landing while the previous
+        // line is still waiting or being typed into chat (a fraction of a second) -- it is
+        // dropped, because overwriting the in-flight text would garble or lose the first line.
+        if (State.sending) {
+            log('send in flight, kill ignored');
             return;
         }
 
@@ -400,18 +424,19 @@
             return;
         }
 
-        // No cooldown: every kill sends. The one exception is a kill landing while the previous
-        // line is still being typed into chat (a fraction of a second) -- it is dropped, because
-        // overwriting the in-flight text would garble or lose the first line.
-        if (State.sending) {
-            log('send in flight, kill ignored');
+        State.sending = true;
+        $.Schedule(0, () => pickLine(hero, killPanel));
+    }
+
+    function pickLine(hero, killPanel) {
+        if (isRetired()) return;
+        State.message = hero.pick(isValid(killPanel) ? getVictimHero(killPanel) : null);
+        if (!State.message) {
+            State.sending = false;
             return;
         }
-
-        State.message = hero.pick(getVictimHero(killPanel));
-        if (!State.message) return;
         log('kill detected, sending');
-        beginSend();
+        $.Schedule(CONFIG.SEND_DELAY, beginSend);
     }
 
     // ---------------------------------------------------------------- kill detection
@@ -461,7 +486,8 @@
 
             panel[FIRED_FLAG] = true;
             // First scan may see kills that landed before the script started (HUD reload).
-            if (State.primed) onKill(panel);
+            // The kill is handled next frame, not in this one (see onKill).
+            if (State.primed) $.Schedule(0, () => onKill(panel));
         }
 
         State.primed = true;

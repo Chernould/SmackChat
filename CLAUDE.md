@@ -31,7 +31,7 @@ deadlock-kill-chat/panorama/
   scripts/hud_lookup.js          Shared helper: $.ModHudLookup.find(id) walks known routes from
                                  Hud > HudCore to find native panels by id, with caching. Copied
                                  from a canonical source (tools/sync_hud_lookup.py, not in this repo).
-  scripts/smack_config.js        Permanent user settings ($.SmackChatConfig): enabled, debug.
+  scripts/smack_config.js        Permanent user settings ($.SmackChatConfig): enabled, debug, probe.
   scripts/smack_heroes.js        Hero line registry: HeroLines class + $.SmackChatHeroes
                                  (register / get / ids / local / enemies / identify / nameOf).
                                  Shared via `$`, like $.ModHudLookup.
@@ -109,7 +109,13 @@ every `scripts/**/*.js` plus the layout and packs `dist/SmackChat.vpk` (CSDK + S
 - **Settings** — `setting(key, fallback)` reads `$.SmackChatSettings` (panel, per match), else
   `$.SmackChatConfig`, else the fallback. Read at use time, so panel changes apply immediately.
 - **No cooldown** (user's choice, 2026-11-26) — every kill sends. Only a kill arriving while the
-  previous line is mid-send (`State.sending`, a fraction of a second) is dropped.
+  previous line is waiting or mid-send (`State.sending`, a fraction of a second) is dropped.
+- **Kill-frame stutter fix** (2026-11-28, not yet tried in-game; user reported a tiny hitch on
+  kills) — the kill work is spread over frames so none lands in the kill's own frame: `scan()`
+  only flags the kill; next frame `onKill()` (settings, hero, spectating); next frame
+  `pickLine()` (victim, line); then `CONFIG.SEND_DELAY` (0.2s) before `beginSend()` opens chat.
+  Likely bigger causes were debug being on by default (many console writes plus ~150 victim-probe
+  calls per kill) and the objective probe, so both now default off (`debug: false`, `probe: false`).
 - **Sending chat** — no scripting API exists, so it drives the stock chat UI: dispatches
   `CitadelConCommand` with a command from `OPEN_COMMANDS` (tried in order, the working one is
   locked in), waits until `#ChatTargetLabel` shows the ALL target (class `ChatTarget_GameAll`,
@@ -119,7 +125,7 @@ every `scripts/**/*.js` plus the layout and packs `dist/SmackChat.vpk` (CSDK + S
 - **Instance guard** — a generation number in the shared store (`GameUI.CustomUIConfig()`, which
   doesn't exist in Deadlock, so in practice `globalThis.__SmackChatFallbackStore`) under key
   `SmackChat`; older poll loops retire after a HUD reload.
-- Setting `debug` logs via `$.Msg('[SmackChat] ...')`.
+- Setting `debug` logs via `$.Msg('[SmackChat] ...')`. Off by default: it costs frame time on kills.
 - **Master switch** — `onKill()` returns early when setting `enabled` is false.
 
 ### In-game settings panel (smack_settings.js)
@@ -136,7 +142,7 @@ stock CSS that may not apply to injected panels.
   buttons from older HUD loads (generation stamp).
 - **Panel** — `Panel#SmackChatSettingsPanel`, child of `#EscapeMenu` (hides with the menu). Body
   (`#SmackChatSettingsBody`) is rebuilt by `render()` on every open and every change. Sections:
-  - General: SmackChat ON/OFF, debug log.
+  - General: SmackChat ON/OFF, debug log, objective probe.
   - Your hero (added 2026-11-27, untested in-game): shows the detected hero and where it was
     found (`localInfo().how`). **Refresh hero** (`refreshLocal()`) drops any manual pick and
     detects again. When the HUD shows more than one hero (`candidates`: shop classes + top bar),
@@ -188,7 +194,7 @@ ours is written from scratch, not copied):
 
 ### Objective probe (smack_probe.js — DEBUG ONLY, built 2026-11-26, not yet run in-game)
 
-Groundwork for objective-specific lines. Runs every 0.25s while setting `debug` is on, never
+Groundwork for objective-specific lines. Runs every 0.25s while setting `probe` is on (own switch since 2026-11-28, default off), never
 sends chat, logs `[SmackChat probe] ...`. Watches four candidate signals found in the decompiled
 stock HUD (SteamTracking/GameTracking-Deadlock):
 1. `CitadelObjectivesMap#ObjectivesMap` (in the top bar): icons `#Team1Tier1_1..4` (Guardians),
@@ -203,7 +209,7 @@ stock HUD (SteamTracking/GameTracking-Deadlock):
    That would tell us *we* got it).
 Classes are tested with `BHasClass` against guessed lists (no known "list classes" call); the
 first objective icon's enumerable members are logged once to discover APIs.
-In-game test: debug on, play a match through some objective kills, then read the console.
+In-game test: probe on, play a match through some objective kills, then read the console.
 
 **First in-game run (2026-11-27, user's excerpt):**
 - Map works: `OBJECTIVE CHANGE Team2Tier1_3: [Alive,Team2,Tier1,Icon] -> [Team2,Tier1,Icon]`, same
