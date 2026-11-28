@@ -65,16 +65,49 @@
 
         // Returns a random line. When the victim has specific lines, they are used with the
         // chance from vsChance; otherwise (or when the roll fails) a generic line is used.
-        pick(victimHero) {
+        //
+        // No repeats within a match: every pool (generic lines, or one victim's lines) only hands
+        // out lines not sent yet this match. Once a pool is used up it starts over, skipping the
+        // line sent last so it never comes twice in a row. Pass { preview: true } to pick without
+        // marking the line as sent (settings panel previews).
+        pick(victimHero, options) {
             const special = victimHero ? this.vsHero[victimHero] : null;
             let pool = this.lines;
+            let poolKey = 'generic';
             if (special && special.length) {
                 // Roll against the chance, but never fall back to an empty generic list.
-                if (!pool.length || Math.random() * 100 < this.chanceVs(victimHero)) pool = special;
+                if (!pool.length || Math.random() * 100 < this.chanceVs(victimHero)) {
+                    pool = special;
+                    poolKey = victimHero;
+                }
             }
             if (!pool.length) return '';
-            return pool[Math.floor(Math.random() * pool.length)];
+
+            const record = usedLines(this.id, poolKey);
+            let fresh = pool.filter(line => record.used.indexOf(line) === -1);
+            if (!fresh.length) {
+                // Pool used up: start over, but avoid repeating the last line straight away.
+                fresh = pool.length > 1 ? pool.filter(line => line !== record.last) : pool.slice();
+                if (!(options && options.preview)) record.used = [];
+            }
+            const line = fresh[Math.floor(Math.random() * fresh.length)];
+            if (!(options && options.preview)) {
+                record.used.push(line);
+                record.last = line;
+            }
+            return line;
         }
+    }
+
+    // Lines already sent this match, per hero and pool: { heroId: { poolKey: { used, last } } }.
+    // Kept in the shared store so it survives HUD reloads within a match; every match starts a
+    // fresh script context, so a new match starts with every line available again.
+    function usedLines(heroId, poolKey) {
+        globalThis.__SmackChatFallbackStore = globalThis.__SmackChatFallbackStore || {};
+        const store = globalThis.__SmackChatFallbackStore;
+        const all = store.SmackChatUsedLines = store.SmackChatUsedLines || {};
+        const hero = all[heroId] = all[heroId] || {};
+        return hero[poolKey] = hero[poolKey] || { used: [], last: null };
     }
 
     const heroes = {};
@@ -180,6 +213,120 @@
         return cursor;
     }
 
+    // ---------------------------------------------------------------- local hero
+    //
+    // The CitadelHudHeroShop panel carries the local hero's internal name as a CSS class. After
+    // a hero swap the old class can stay on the panel next to the new one, so "first registered
+    // hero whose class is present" picked the old hero whenever it sorted first. Instead:
+    //   1. exactly one hero class on the shop -> that hero;
+    //   2. several -> the one the local top-bar portrait shows, else the class that appeared most
+    //      recently (a watcher records the order classes show up in);
+    //   3. none -> the local top-bar portrait.
+
+    function sharedStore() {
+        globalThis.__SmackChatFallbackStore = globalThis.__SmackChatFallbackStore || {};
+        return globalThis.__SmackChatFallbackStore;
+    }
+
+    function shopHeroIds() {
+        const shop = findIn(getRoot(), 'CitadelHudHeroShop');
+        return Object.keys(heroes).filter(key => hasClass(shop, key));
+    }
+
+    // Updates the record of when each hero class appeared on the shop, returns the current ids.
+    // { seq, last: [ids], seen: { heroId: seq } } -- a higher seq means it appeared later. Classes
+    // already present the first time we look all get the same seq (order unknown).
+    function trackShop() {
+        const store = sharedStore();
+        const rec = store.SmackChatShopSeen = store.SmackChatShopSeen || { seq: 0, last: null, seen: {} };
+        const ids = shopHeroIds();
+        const first = rec.last === null;
+        for (const id of ids) {
+            if (first || rec.last.indexOf(id) === -1) rec.seen[id] = first ? 0 : ++rec.seq;
+        }
+        for (const id of Object.keys(rec.seen)) if (ids.indexOf(id) === -1) delete rec.seen[id];
+        rec.last = ids;
+        return ids;
+    }
+
+    // Internal name shown on the local player's top-bar portrait, or null.
+    function topBarLocalHero() {
+        const topBar = $.ModHudLookup ? $.ModHudLookup.find('TopBar') : findIn(getRoot(), 'TopBar');
+        for (const teamId of ['TeamFriendly', 'TeamEnemy']) {
+            const container = findIn(findIn(topBar, teamId), 'PlayersContainer');
+            const kids = (container && probe(() => container.Children())) || [];
+            for (const player of kids) {
+                if (!hasClass(player, 'LocalPlayer')) continue;
+                const badge = findIn(player, 'HeroBadge');
+                const found = identify([findIn(badge, 'HeroImage'), badge, player]);
+                return found ? found.id : null;
+            }
+        }
+        return null;
+    }
+
+    // { hero, how, shopIds, topBarId, candidates } -- hero is the HeroLines or null; candidates
+    // are every registered hero the HUD currently points at (for the panel's manual pick).
+    //
+    // A hero picked by hand in the settings panel (SmackChatHeroPin in the shared store) wins
+    // while the HUD still points at it; once it is gone from both the shop and the top bar (you
+    // swapped again) the pick is dropped, so it can't get stuck on an old hero.
+    function localInfo() {
+        const shopIds = trackShop();
+        const topBarId = topBarLocalHero();
+        const candidates = shopIds.slice();
+        if (topBarId && heroes[topBarId] && candidates.indexOf(topBarId) === -1) candidates.push(topBarId);
+
+        const store = sharedStore();
+        const pin = store.SmackChatHeroPin;
+        if (pin && candidates.indexOf(pin) !== -1) {
+            return { hero: heroes[pin], how: 'picked in panel', shopIds, topBarId, candidates };
+        }
+        if (pin) store.SmackChatHeroPin = null;
+
+        let id = null;
+        let how = 'none';
+        if (shopIds.length === 1) {
+            id = shopIds[0];
+            how = 'shop';
+        } else if (shopIds.length > 1) {
+            if (topBarId && shopIds.indexOf(topBarId) !== -1) {
+                id = topBarId;
+                how = 'shop+top bar';
+            } else {
+                const seen = sharedStore().SmackChatShopSeen.seen;
+                id = shopIds.reduce((best, key) => ((seen[key] || 0) > (seen[best] || 0) ? key : best));
+                how = 'shop newest';
+            }
+        } else if (topBarId && heroes[topBarId]) {
+            id = topBarId;
+            how = 'top bar';
+        }
+        return { hero: id ? heroes[id] : null, how, shopIds, topBarId, candidates };
+    }
+
+    // Settings panel "Refresh hero": forget any manual pick and detect again right now.
+    function refreshLocal() {
+        sharedStore().SmackChatHeroPin = null;
+        return localInfo();
+    }
+
+    // Settings panel manual pick (one of localInfo().candidates).
+    function pinLocal(id) {
+        if (heroes[id]) sharedStore().SmackChatHeroPin = id;
+    }
+
+    // Watch the shop's classes so a swap is noticed when it happens, not only at kill time.
+    // A new HUD load takes over; older loops see a different token and stop.
+    const watchToken = 'w' + Math.random().toString(36).slice(2) + '_' + Date.now();
+    sharedStore().SmackChatShopWatch = watchToken;
+    function watchShop() {
+        if (sharedStore().SmackChatShopWatch !== watchToken) return;
+        probe(trackShop);
+        $.Schedule(0.5, watchShop);
+    }
+    $.Schedule(0.5, watchShop);
+
     $.SmackChatHeroes = {
         HeroLines,
         idFromNumber,
@@ -188,13 +335,14 @@
         identify,
         findIn,
 
-        // HeroLines for the hero you are playing, or null. The local shop panel carries the
-        // current hero's internal name as a CSS class.
+        // HeroLines for the hero you are playing, or null (see localInfo above).
         local() {
-            const shop = findIn(getRoot(), 'CitadelHudHeroShop');
-            const id = Object.keys(heroes).find(key => hasClass(shop, key));
-            return id ? heroes[id] : null;
+            return localInfo().hero;
         },
+
+        localInfo,
+        refreshLocal,
+        pinLocal,
 
         // Internal names of the enemy team's heroes, read off the top bar portraits
         // (TopBar > TeamEnemy > PlayersContainer > CitadelHudTopBarPlayer > HeroBadge).

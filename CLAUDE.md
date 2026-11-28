@@ -42,13 +42,14 @@ deadlock-kill-chat/panorama/
   scripts/smack_settings.js      Esc menu > SmackChat panel + $.SmackChatSettings (per-match).
 docs/bridge.html                 Storage bridge web page, published with GitHub Pages (HTTPS).
   scripts/smack_chat.js          Kill detection + chat sending (CONFIG is technical tuning only).
+  scripts/smack_probe.js         DEBUG-ONLY objective probe: logs HUD objective signals, sends nothing.
 tools/Import-SheetLines.ps1      Imports lines from the Google Sheet into heroes/*.js (see below).
 tools/Export-HeroLines.ps1       Exports heroes' generic lines as text to paste into the sheet.
 ```
 
 **Script load order matters** and is set by the `<include>` list in `hud_damage_impact.xml`:
 `hud_lookup` → `smack_config` → `smack_heroes` → every `heroes/hero_*.js` → `smack_storage` →
-`smack_settings` → `smack_chat`.
+`smack_settings` → `smack_chat` → `smack_probe`.
 
 **Adding a new hero** (when Valve ships one):
 1. Copy any hero file to `heroes/<internal name>.js`; change `id`, `name` and `lines`.
@@ -70,6 +71,12 @@ used. `HeroLines.chanceVs()` / `pick()` in `smack_heroes.js`; `effectiveVsChance
 match's panel changes (`$.SmackChatSettings.vsChanceOverrides(heroId)`) over the file, key by key.
 Weights are not in the sheet: the importer keeps each file's `vsChance` block as-is.
 
+**No repeats per match** (added 2026-11-26, not yet tried in-game): `pick()` only hands out lines
+not sent yet this match, tracked per hero and per pool (generic, or one victim's vsHero list) in
+the shared store under `SmackChatUsedLines` (survives HUD reloads, resets each match). A used-up
+pool starts over, skipping the last line sent. Settings-panel previews pass `{ preview: true }`
+so they don't use lines up.
+
 Paths in the XML use compiled names (`s2r://panorama/scripts/smack_chat.vjs_c`), so source files
 must be compiled into the game's addon/VPK format to run. The user's `tools/build.ps1` compiles
 every `scripts/**/*.js` plus the layout and packs `dist/SmackChat.vpk` (CSDK + Source 2 Viewer CLI).
@@ -85,6 +92,13 @@ every `scripts/**/*.js` plus the layout and packs `dist/SmackChat.vpk` (CSDK + S
   carries the local hero's internal name as a CSS class, and matches it against the registered ids.
   So **each hero file's `id` must be the internal class name** (see table below). Heroes with
   no file send nothing. `onKill(panel)` then calls `hero.pick(getVictimHero(panel))`.
+  **Hero swaps** (fix 2026-11-27, not yet tried in-game): the old hero's class seemed to stay on
+  the shop next to the new one, and the old code took the first match alphabetically, so it
+  sometimes kept the previous hero's lines. `localInfo()` now uses the single shop class if
+  there's only one. If there are several, it asks the `LocalPlayer` top-bar portrait
+  (`identify()`), else takes the class that appeared most recently (a 0.5s watcher records the
+  order, `SmackChatShopSeen` in the shared store). With no shop class it uses the top bar. Debug
+  logs `local hero: <id> (<how>) shopClasses=[...] topBar=...` on every kill.
 - **Spectating** — while dead you can spectate teammates, and the damage-impact HUD then shows
   *their* kills. `isSomeoneElsesKill()` reads the top bar (`TopBar` > `TeamFriendly`/`TeamEnemy`
   > `PlayersContainer` > `CitadelHudTopBarPlayer`): stock CSS shows the engine tags your portrait
@@ -123,6 +137,11 @@ stock CSS that may not apply to injected panels.
 - **Panel** — `Panel#SmackChatSettingsPanel`, child of `#EscapeMenu` (hides with the menu). Body
   (`#SmackChatSettingsBody`) is rebuilt by `render()` on every open and every change. Sections:
   - General: SmackChat ON/OFF, debug log.
+  - Your hero (added 2026-11-27, untested in-game): shows the detected hero and where it was
+    found (`localInfo().how`). **Refresh hero** (`refreshLocal()`) drops any manual pick and
+    detects again. When the HUD shows more than one hero (`candidates`: shop classes + top bar),
+    there's one button per candidate to pick it by hand (`pinLocal()`, `SmackChatHeroPin` in the
+    shared store). The pick lasts until that hero is gone from both the shop and the top bar.
   - Hero-specific lines for the local hero: "Default for all enemies" plus one stepper per enemy
     in this match (`$.SmackChatHeroes.enemies()` reads `TopBar > TeamEnemy > PlayersContainer >
     CitadelHudTopBarPlayer > #HeroBadge > #HeroImage` with `identify()`), 10% steps. Each row
@@ -166,6 +185,56 @@ ours is written from scratch, not copied):
   match start (files stay the defaults), drop Export.
 - Settings panel generation is now a random id (`'g' + random + '_' + Date.now()`), not a
   counter — counters reset each match, so two loads could both be "1".
+
+### Objective probe (smack_probe.js — DEBUG ONLY, built 2026-11-26, not yet run in-game)
+
+Groundwork for objective-specific lines. Runs every 0.25s while setting `debug` is on, never
+sends chat, logs `[SmackChat probe] ...`. Watches four candidate signals found in the decompiled
+stock HUD (SteamTracking/GameTracking-Deadlock):
+1. `CitadelObjectivesMap#ObjectivesMap` (in the top bar): icons `#Team1Tier1_1..4` (Guardians),
+   `Tier2_1..4` (Walkers), `Titan` (Patron), `Core`, same for Team2. Stock CSS styles `.Alive`
+   icons, so losing `Alive` should mean destroyed; ancestor classes `Team1IsFriend`/`Team2IsFriend`
+   tell which side is ours. Logs `OBJECTIVE CHANGE <id>: [...] -> [...]` plus a snapshot every ~60s.
+   No Shrines/Base Guardians on this map. Stock CSS collapses it in live games — check it still updates.
+2. `HudDataFeed#DataFeed > #EventFeed`: `CitadelHudTeamMsg` panels (`IsPositive`, label text) —
+   maybe Mid-Boss / Rejuvenator / Shrines. Text is localized.
+3. `CitadelHudGameAnnouncements > #ToastManager` toasts.
+4. Every `#damageImpactInfo` panel whose classes change (does an objective last hit show here?
+   That would tell us *we* got it).
+Classes are tested with `BHasClass` against guessed lists (no known "list classes" call); the
+first objective icon's enumerable members are logged once to discover APIs.
+In-game test: debug on, play a match through some objective kills, then read the console.
+
+**First in-game run (2026-11-27, user's excerpt):**
+- Map works: `OBJECTIVE CHANGE Team2Tier1_3: [Alive,Team2,Tier1,Icon] -> [Team2,Tier1,Icon]`, same
+  for `Tier2_3` and `Titan`. Losing `Alive` = destroyed, confirmed.
+- Event feed has `CitadelHudBossKilled#BossDied` panels, one per objective, with three labels (no
+  ids): killer player name, objective name, a tag — e.g. `"BLOBMASTER2" "WALKER" "STOLEN!"`.
+  Seen for GUARDIAN, WALKER, BASE GUARDIANS, SHRINE, PATRON (Patron twice: two phases?).
+  So the feed names *who* got the objective. Text is localized/uppercased.
+- Also `CitadelHudInfoFeed` panels (`"PATRON" "BLOBMASTER2" "Stolen!"`) and
+  `CitadelHudInfoFeed#KothMsg` `"BLOBMASTER2" "RIFT SECURED!" "STOLEN!"` (probably Mid-Boss/Rift).
+- Announcements are noise for this (boons, flex slot unlocks).
+- Context: "Explore NYC" mode — no bots, no players, no troopers. BLOBMASTER2 = the user, so
+  Team2 was the enemy. User's kill order: Guardian, Walker, 2 Base Guardians, 2 Shrines, Patron
+  phase 1, Rift (KothMsg = the Rift king-of-the-hill objective), Patron final (ended the game).
+  Every tag read "STOLEN!" — maybe because no troopers were present; needs a normal match.
+- Still unknown: whether the Titan icon loses `Alive` at phase 1 or at the final kill (the
+  excerpt's order is ambiguous), whether 2 Base Guardians / 2 Shrines give 1 or 2 panels, what
+  the feed shows when *teammates* or *enemies* take objectives, where to read the local player's
+  name, and whether damage-impact shows objective last hits.
+
+**Round 2 additions (2026-11-27, tested only against fake panels in headless Edge):** lines start
+with `t=<seconds since load>`; one grep-able `OBJECTIVE KILL` line per event (`feed=<type#id>
+labels=[...]` or `map=<icon> type=guardian|walker|patron|core side=OURS|ENEMY`); a `tree` dump
+of each objective feed panel (types, ids, guessed classes, dialog variables read with
+`$.Localize('{s:var}', panel)`); `NAME HUNT` — first time a player name appears in an objective
+panel, one whole-HUD search for other labels containing it, logging their paths (to find where
+the local player's name can be read); the local top-bar portrait's dialog variables, once.
+Next test: a bot match with teammate and enemy objective kills; filter the log on
+`OBJECTIVE KILL`, `NAME HUNT`, `tree`, `local player`, `map ancestors`, `members`.
+
+Remove the probe (file + XML include) once objective lines are built.
 
 ### Victim detection (confirmed working in-game)
 

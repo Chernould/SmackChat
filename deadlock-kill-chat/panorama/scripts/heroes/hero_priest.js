@@ -4,7 +4,17 @@ $.SmackChatHeroes.register({
     id: 'hero_priest',
     name: 'Venator',
     lines: [
-        "God's gift to combat? I suppose God's gifts are wasted at times.",
+        "???",
+        "The Lord is merciful... I am not.",
+        "I don't get to walk the Righteous path. I blaze the trail so that others may..",
+        "Evil stirs in New York... and so the Vatican has called on me to slaughter you.",
+        "I am the Sword of Saint Benedict!",
+        "I've taken the Venator's oath. My life belongs not to me, but to service.",
+        "We all have a callin'. The only question is, is yours stronger?",
+        "Today the hunter prays for your blessing, and absolution.",
+        "Saint Benedict, protect me.",
+        "Today... nine Commandments will have to do.",
+        "I must prepare for the greater hunt.",
     ],
     // Percent chance (0-100) of using a victim's vsHero lines instead of the generic ones,
     // when that victim has some. `default` covers every victim; add e.g. `hero_lash: 70,`
@@ -31,7 +41,9 @@ $.SmackChatHeroes.register({
         hero_tengu: [],      // Ivy
         hero_kelvin: [],     // Kelvin
         hero_ghost: [],      // Lady Geist
-        hero_lash: [],       // Lash
+        hero_lash: [ // Lash
+            "God's gift to combat? I suppose God's gifts are wasted at times.",
+        ],
         hero_forge: [],      // McGinnis
         hero_vampirebat: [], // Mina
         hero_mirage: [],     // Mirage

@@ -4,11 +4,13 @@ $.SmackChatHeroes.register({
     id: 'hero_necro',
     name: 'Graves',
     lines: [
-        "I bet ill be the talk of Blackmore after that one",
-        "Oh stop crying, you big baby",
-        "My mentor thought that one was funny",
-        "you'll never have what it takes to stop me.",
-        "You shouldn't have tried that",
+        "???",
+        "I bet 'll be the talk of Blackmore after that one.",
+        "Oh stop crying you big baby.",
+        "My mentor thought that one was funny.",
+        "You'll never have what it takes to stop me.",
+        "You shouldn't have tried that.",
+        "God do the dead have to be so whiny?",
     ],
     // Percent chance (0-100) of using a victim's vsHero lines instead of the generic ones,
     // when that victim has some. `default` covers every victim; add e.g. `hero_lash: 70,`

@@ -268,7 +268,11 @@
     // Hero lines are registered by scripts/heroes/*.js through smack_heroes.js.
     function getLocalHero() {
         const registry = $.SmackChatHeroes;
-        return registry ? registry.local() : null;
+        if (!registry) return null;
+        const info = registry.localInfo();
+        log('local hero: ' + (info.hero ? info.hero.id : 'none') + ' (' + info.how + ') shopClasses=[' +
+            info.shopIds.join(',') + '] topBar=' + info.topBarId);
+        return info.hero;
     }
 
     // ---------------------------------------------------------------- spectating

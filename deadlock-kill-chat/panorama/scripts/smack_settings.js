@@ -230,7 +230,7 @@
 
     // ---------------------------------------------------------------- panel content
 
-    const ui = { panel: null, body: null, preview: '', exportLines: null, storageResult: '' };
+    const ui = { panel: null, body: null, preview: '', exportLines: null, storageResult: '', heroNote: '' };
 
     // ---------------------------------------------------------------- saving test (TEST BUILD)
     //
@@ -280,7 +280,7 @@
     }
 
     function previewText(hero, victim) {
-        const line = hero.pick(victim);
+        const line = hero.pick(victim, { preview: true });
         if (!line) return 'No lines to preview.';
         const special = victim && hero.hasLinesVs(victim) && hero.vsHero[victim].indexOf(line) !== -1;
         const kind = special ? $.SmackChatHeroes.nameOf(victim) + ' line' : 'general line';
@@ -291,6 +291,52 @@
         makeHeading(body, 'General');
         makeToggle(body, 'SmackChat', 'enabled');
         makeToggle(body, 'Debug log (console)', 'debug');
+    }
+
+    const HOW_TEXT = {
+        'shop': 'from the shop',
+        'shop+top bar': 'from the shop + your top-bar portrait',
+        'shop newest': 'newest hero on the shop',
+        'top bar': 'from your top-bar portrait',
+        'picked in panel': 'picked by you',
+        'none': 'not found',
+    };
+
+    // "Your hero" + Refresh hero, and a manual pick when the HUD points at more than one hero.
+    function renderHero(body, info) {
+        const registry = $.SmackChatHeroes;
+        makeHeading(body, 'Your hero');
+        const name = info.hero ? info.hero.name : 'none (no lines for this hero, or not detected)';
+        makeLabel(body, name + ' -- ' + (HOW_TEXT[info.how] || info.how),
+            { color: info.hero ? COLORS.text : COLORS.off, gap: 4 });
+        if (ui.heroNote) makeLabel(body, ui.heroNote, { size: 15, color: COLORS.accent, gap: 4 });
+
+        const row = makeRow(body);
+        makeButton(row, 'Refresh hero', () => {
+            const before = info.hero ? info.hero.id : null;
+            const after = registry.refreshLocal();
+            const now = after.hero ? after.hero.name : 'none';
+            ui.heroNote = (after.hero ? after.hero.id : null) === before
+                ? 'Refreshed -- still ' + now + '.' : 'Refreshed -- now ' + now + '.';
+            log('refresh hero: ' + before + ' -> ' + (after.hero ? after.hero.id : null) + ' (' + after.how +
+                ') shopClasses=[' + after.shopIds.join(',') + '] topBar=' + after.topBarId);
+            render();
+        });
+
+        if (info.candidates.length > 1) {
+            makeLabel(body, 'The HUD shows more than one hero. Wrong one? Pick yours:',
+                { size: 14, color: COLORS.dim, gap: 4 });
+            const picks = makeRow(body);
+            for (const id of info.candidates.slice().sort(byName)) {
+                const current = info.hero && info.hero.id === id;
+                makeButton(picks, registry.nameOf(id), () => {
+                    registry.pinLocal(id);
+                    ui.heroNote = 'Using ' + registry.nameOf(id) + ' until you swap hero again.';
+                    log('hero picked by hand: ' + id);
+                    render();
+                }, { color: current ? COLORS.accent : COLORS.text });
+            }
+        }
     }
 
     function renderWeights(body, hero) {
@@ -383,9 +429,11 @@
         if (!valid(ui.body)) return;
         attempt(() => ui.body.RemoveAndDeleteChildren());
         const body = ui.body;
-        const hero = $.SmackChatHeroes ? $.SmackChatHeroes.local() : null;
+        const info = $.SmackChatHeroes ? $.SmackChatHeroes.localInfo() : null;
+        const hero = info ? info.hero : null;
 
         renderGeneral(body);
+        if (info) renderHero(body, info);
         renderWeights(body, hero);
 
         if (ui.preview) makeLabel(body, ui.preview, { size: 16, color: COLORS.accent, gap: 4 }).style.marginTop = '8px';
@@ -459,6 +507,7 @@
         // Re-read hero and enemies every time it opens; they change after the panel is built.
         if (panel.visible) {
             ui.preview = '';
+            ui.heroNote = '';
             ui.storageResult = 'Loading saved value...';
             render();
             storageLoadTest();

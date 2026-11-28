@@ -55,6 +55,7 @@
 		<include src="s2r://panorama/scripts/smack_storage.vjs_c" />
 		<include src="s2r://panorama/scripts/smack_settings.vjs_c" />
 		<include src="s2r://panorama/scripts/smack_chat.vjs_c" />
+		<include src="s2r://panorama/scripts/smack_probe.vjs_c" />
 	</scripts>
 	<snippets>
 		<snippet name="ImpactDamage">
