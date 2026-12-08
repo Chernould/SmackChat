@@ -29,15 +29,21 @@ try {
     Copy-Item -LiteralPath $source -Destination $content -Recurse
     $staged = Join-Path $content 'panorama'
 
-    # Compile scripts first so the layout can reference their compiled resources.
+    # Compile styles and scripts first so the layouts can reference their compiled resources.
     $scripts = @(Get-ChildItem -LiteralPath (Join-Path $staged 'scripts') -Filter '*.js' -Recurse -File)
     if ($scripts.Count -eq 0) { throw 'No Panorama scripts found.' }
-    $layout = Get-Item -LiteralPath (Join-Path $staged 'layout\hud_damage_impact.xml')
-    foreach ($file in ($scripts + @($layout))) {
+    $stylesDir = Join-Path $staged 'styles'
+    $styles = @()
+    if (Test-Path -LiteralPath $stylesDir) {
+        $styles = @(Get-ChildItem -LiteralPath $stylesDir -Filter '*.css' -Recurse -File)
+    }
+    $layouts = @(Get-ChildItem -LiteralPath (Join-Path $staged 'layout') -Filter '*.xml' -Recurse -File)
+    $compiledExtension = @{ '.js' = '.vjs_c'; '.css' = '.vcss_c'; '.xml' = '.vxml_c' }
+    foreach ($file in ($styles + $scripts + $layouts)) {
         Write-Host "Compiling $($file.Name)"
         & $ResourceCompiler -i $file.FullName -nop4
         if ($LASTEXITCODE -ne 0) { throw "Compiler failed for $($file.FullName)." }
-        $extension = if ($file.Extension -eq '.js') { '.vjs_c' } else { '.vxml_c' }
+        $extension = $compiledExtension[$file.Extension.ToLowerInvariant()]
         $relative = $file.FullName.Substring($content.Length + 1)
         $compiled = Join-Path $game ([IO.Path]::ChangeExtension($relative, $extension))
         if (-not (Test-Path -LiteralPath $compiled -PathType Leaf)) {
@@ -45,12 +51,15 @@ try {
         }
     }
 
-    # Check the exact compiled paths referenced by the layout before packing.
-    $xml = Get-Content -LiteralPath $layout.FullName -Raw
-    foreach ($include in [regex]::Matches($xml, 's2r://(panorama/scripts/[^"]+\.vjs_c)')) {
-        $compiled = Join-Path $game $include.Groups[1].Value
-        if (-not (Test-Path -LiteralPath $compiled -PathType Leaf)) {
-            throw "HUD layout references a missing script: $($include.Groups[1].Value)"
+    # Check the exact compiled paths our layouts reference (scripts and our own styles) before
+    # packing. Stock game styles (citadel_base_styles etc.) live in the game, not here.
+    foreach ($file in $layouts) {
+        $xml = Get-Content -LiteralPath $file.FullName -Raw
+        foreach ($include in [regex]::Matches($xml, 's2r://(panorama/(?:scripts/[^"]+\.vjs_c|styles/smack_[^"]+\.vcss_c))')) {
+            $compiled = Join-Path $game $include.Groups[1].Value
+            if (-not (Test-Path -LiteralPath $compiled -PathType Leaf)) {
+                throw "$($file.Name) references a missing file: $($include.Groups[1].Value)"
+            }
         }
     }
 

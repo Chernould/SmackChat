@@ -1,0 +1,105 @@
+<!--
+	SmackChat settings panel (Esc menu > SmackChat).
+
+	This file is the panel's layout and styles/smack_settings.css is its look. Edit either one, then
+	rebuild with tools/build.ps1. smack_settings.js only fills in text and wires up the buttons:
+	it finds elements by id, so keep the ids (rename one and that part stops updating). Anything
+	without an id - headings, notes, extra panels - you can add, move or remove freely.
+
+	Classes the script switches on and off (style them in the CSS):
+	  Hidden           on any element the script hides
+	  On / Off         on the toggle buttons
+	  Good/Busy/Bad    on #SaveStatus
+	  Missing          on #HeroName when no hero was found
+	  Current          on the hero pick button of the hero in use
+	  Confirm          on #ResetButton after the first click
+	  OwnValue         on an enemy row that has its own value (not following the default)
+-->
+<root>
+	<styles>
+		<include src="s2r://panorama/styles/smack_settings.vcss_c" />
+	</styles>
+
+	<snippets>
+		<!-- One per enemy in #EnemyList. -->
+		<snippet name="SmackEnemyRow">
+			<Panel class="SmackRow SmackEnemyRow">
+				<Label id="EnemyName" class="SmackRowName" text="" />
+				<Button id="Minus" class="SmackButton SmackStep"><Label text="-" /></Button>
+				<Label id="Value" class="SmackValue" text="" />
+				<Button id="Plus" class="SmackButton SmackStep"><Label text="+" /></Button>
+				<Button id="UseDefault" class="SmackButton SmackWide"><Label text="Use default" /></Button>
+				<Label id="DefaultTag" class="SmackDefaultTag" text="default" />
+				<Button id="Preview" class="SmackButton"><Label text="Preview" /></Button>
+			</Panel>
+		</snippet>
+
+		<!-- An enemy the hero has no lines for, in #EnemyList. -->
+		<snippet name="SmackEnemyNoLines">
+			<Label class="SmackEnemyNoLines" text="" />
+		</snippet>
+
+		<!-- One per possible hero in #HeroPicks. -->
+		<snippet name="SmackHeroPick">
+			<Button class="SmackButton SmackHeroPick">
+				<Label id="HeroPickName" text="" />
+			</Button>
+		</snippet>
+	</snippets>
+
+	<Panel class="SmackSettings" hittest="true">
+		<Label class="SmackTitle" text="SmackChat" />
+		<Label id="SaveStatus" class="SmackStatus" text="" />
+
+		<!-- General -->
+		<Label class="SmackHeading" text="General" />
+		<Panel class="SmackRow">
+			<Label class="SmackRowName" text="SmackChat" />
+			<Button id="EnabledToggle" class="SmackButton SmackToggle"><Label text="ON" /></Button>
+		</Panel>
+		<Panel class="SmackRow">
+			<Label class="SmackRowName" text="Debug log (console)" />
+			<Button id="DebugToggle" class="SmackButton SmackToggle"><Label text="OFF" /></Button>
+		</Panel>
+		<Panel class="SmackRow">
+			<Label class="SmackRowName" text="Objective probe (testing)" />
+			<Button id="ProbeToggle" class="SmackButton SmackToggle"><Label text="OFF" /></Button>
+		</Panel>
+
+		<!-- Your hero -->
+		<Panel id="HeroSection" class="SmackSection">
+			<Label class="SmackHeading" text="Your hero" />
+			<Label id="HeroName" class="SmackHeroName" text="" />
+			<Label id="HeroNote" class="SmackHighlight" text="" />
+			<Panel class="SmackRow">
+				<Button id="RefreshHeroButton" class="SmackButton"><Label text="Refresh hero" /></Button>
+			</Panel>
+			<Label id="HeroPickHint" class="SmackNote" text="The HUD shows more than one hero. Wrong one? Pick yours:" />
+			<Panel id="HeroPicks" class="SmackRow" />
+		</Panel>
+
+		<!-- Hero-specific lines -->
+		<Label id="WeightsHeading" class="SmackHeading" text="Hero-specific lines" />
+		<Label id="NoHeroNote" class="SmackNote" text="Pick a hero first -- weights are per hero." />
+		<Panel id="WeightsBody" class="SmackSection">
+			<Label class="SmackNote" text="Chance of sending a line written for that enemy instead of a general one. Enemies marked &quot;default&quot; follow the default; change one to give it its own value." />
+			<Panel class="SmackRow">
+				<Label class="SmackRowName" text="Default for all enemies" />
+				<Button id="DefaultMinus" class="SmackButton SmackStep"><Label text="-" /></Button>
+				<Label id="DefaultValue" class="SmackValue" text="" />
+				<Button id="DefaultPlus" class="SmackButton SmackStep"><Label text="+" /></Button>
+			</Panel>
+			<Label id="EnemySource" class="SmackNote" text="" />
+			<Panel id="EnemyList" class="SmackSection" />
+			<Label id="NoEnemyLinesNote" class="SmackNote" text="" />
+		</Panel>
+
+		<Label id="PreviewText" class="SmackPreview" text="" />
+
+		<Panel class="SmackRow SmackFooter">
+			<Button id="PreviewGeneralButton" class="SmackButton"><Label text="Preview general line" /></Button>
+			<Button id="ResetButton" class="SmackButton SmackReset"><Label text="Reset to defaults" /></Button>
+			<Button id="CloseButton" class="SmackButton"><Label text="Close" /></Button>
+		</Panel>
+	</Panel>
+</root>

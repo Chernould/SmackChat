@@ -1,10 +1,10 @@
-// SmackChat permanent settings.
+// SmackChat default settings.
 //
-// Deadlock gives mods no way to save anything, so this file IS the saved settings. The in-game
-// panel (Esc menu > SmackChat) can change these for the current match only; its Export button
-// prints a ready-made copy of these lines with your changes -- paste them here and rebuild.
+// These are the defaults everyone starts with. Changes made in the in-game panel (Esc menu >
+// SmackChat) are saved on the player's PC and override these; a setting the player never changed
+// follows this file, so changing a default here and rebuilding reaches them too.
 //
-// Per-hero line weights are not here: they live in each hero file's `vsChance`.
+// Per-hero line weights are not here: their defaults live in each hero file's `vsChance`.
 
 $.SmackChatConfig = {
     // Master switch. false = never send anything.

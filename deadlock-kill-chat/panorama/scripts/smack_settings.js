@@ -1,18 +1,21 @@
 // SmackChat in-game settings panel (Esc menu > SmackChat).
 //
-// Deadlock gives mods no storage (tested 2026-11-26: no localStorage, no GameUI, nothing), and
-// every match starts a fresh HUD. So:
-//   - smack_config.js and each hero file's `vsChance` are the permanent settings;
-//   - this panel changes them for the current match only;
-//   - Export prints the changed values to paste back into those files.
+// smack_config.js and each hero file's `vsChance` are the defaults. Changes made in this panel
+// are layered on top and saved on this PC through $.SmackChatStorage (smack_storage.js), then
+// loaded again at the start of every match. Only the changes are saved, so a default changed in
+// the files still reaches everyone who never touched that setting. Without the storage page
+// (offline), changes last until the match ends.
 //
-// Everything is built from script ($.CreatePanel + inline styles), so no CSS file has to be
-// compiled. Other scripts read settings through $.SmackChatSettings.
+// The panel itself is layout/smack_settings.xml (what's in it) + styles/smack_settings.css (how
+// it looks); this script loads that layout, fills in the text and wires up the buttons. Other
+// scripts read settings through $.SmackChatSettings.
 
 (() => {
     'use strict';
 
     const STORE_KEY = 'SmackChatSettings';
+    const SAVE_KEY = 'settings';   // key in $.SmackChatStorage
+    const SAVE_DELAY = 0.5;        // seconds; several quick clicks become one save
     const BUTTON_ID = 'SmackChatMenuButton';
     const PANEL_ID = 'SmackChatSettingsPanel';
     const ENSURE_RATE = 1.0; // seconds between checks that our Esc-menu button still exists
@@ -21,10 +24,9 @@
     const DEFAULTS = { enabled: true, debug: false, probe: false };
     const CHANCE_STEP = 10;
 
-    const COLORS = {
-        text: '#e8e2d0', dim: '#8a8478', accent: '#f2c14e', panel: '#14110df2',
-        border: '#8c7a55', button: '#3a3226', on: '#7bc96f', off: '#d9725b',
-    };
+    // Colour of our Esc-menu button's label. The menu belongs to the game, so our CSS doesn't reach
+    // it; the settings panel itself is styled in styles/smack_settings.css.
+    const MENU_BUTTON_COLOR = '#f2c14e';
 
     const CTX = $.GetContextPanel();
 
@@ -78,18 +80,24 @@
         return Object.assign({}, DEFAULTS, $.SmackChatConfig || {});
     }
 
-    // Kept across HUD reloads within a match through the shared store; a new match starts clean.
+    // Kept across HUD reloads within a match through the shared store; script state resets every
+    // match, and the saved copy is loaded again then.
     const shared = getSharedStore();
     const previous = shared[STORE_KEY];
     // Random rather than a counter: the counter lives in script state, which resets every match,
     // so two loads could both be "1" and mistake each other's Esc-menu panels for their own.
     const GENERATION = 'g' + Math.floor(Math.random() * 1e9) + '_' + Date.now();
-    const state = {
-        values: Object.assign(configDefaults(), (previous && previous.values) || {}),
-        // { hero_xxx: { default: 50, hero_lash: 70 } } -- changes on top of hero files' vsChance.
+    const record = {
+        generation: GENERATION,
+        // Only settings changed from smack_config.js: { enabled: false, ... }.
+        changes: (previous && previous.changes) || {},
+        // { hero_xxx: { default: 50, hero_lash: 70, hero_haze: null } } -- changes on top of the
+        // hero files' vsChance; null = follow the default even if the file sets a value.
         vsChance: (previous && previous.vsChance) || {},
+        loaded: !!(previous && previous.loaded),  // saved settings already merged in (this match)
+        dirty: !!(previous && previous.dirty),    // changed since the last successful save
     };
-    shared[STORE_KEY] = { generation: GENERATION, values: state.values, vsChance: state.vsChance };
+    shared[STORE_KEY] = record;
 
     function isRetired() {
         if (!valid(CTX)) return true;
@@ -99,68 +107,204 @@
 
     $.SmackChatSettings = {
         get(key) {
-            return key in state.values ? state.values[key] : DEFAULTS[key];
+            return key in record.changes ? record.changes[key] : configDefaults()[key];
         },
         set(key, value) {
-            state.values[key] = value;
+            if (value === configDefaults()[key]) delete record.changes[key];
+            else record.changes[key] = value;
             log(key + ' = ' + JSON.stringify(value));
+            scheduleSave();
         },
-        // This match's vsChance changes for one hero (read by HeroLines.chanceVs).
+        // vsChance changes for one hero (read by HeroLines.effectiveVsChance).
         vsChanceOverrides(heroId) {
-            return state.vsChance[heroId] || {};
+            return record.vsChance[heroId] || {};
         },
         setVsChance(heroId, key, value) {
-            state.vsChance[heroId] = state.vsChance[heroId] || {};
-            state.vsChance[heroId][key] = value;
+            record.vsChance[heroId] = record.vsChance[heroId] || {};
+            record.vsChance[heroId][key] = value;
             log(heroId + ' vsChance ' + key + ' = ' + value);
+            scheduleSave();
         },
+        // Back to the files' defaults, and saves that.
         reset() {
-            for (const key of Object.keys(state.values)) delete state.values[key];
-            Object.assign(state.values, configDefaults());
-            for (const key of Object.keys(state.vsChance)) delete state.vsChance[key];
-            log('reset to file settings');
+            for (const key of Object.keys(record.changes)) delete record.changes[key];
+            for (const key of Object.keys(record.vsChance)) delete record.vsChance[key];
+            log('reset to file defaults');
+            scheduleSave();
+        },
+        // { load: 'loading'|'loaded'|'unavailable', save: ''|'pending'|'saving'|'saved'|'failed', detail }
+        saveStatus() {
+            return { load: persist.load, save: persist.save, detail: persist.detail };
         },
     };
     const S = $.SmackChatSettings;
 
-    // ---------------------------------------------------------------- export
+    // ---------------------------------------------------------------- saving / loading
 
-    function formatValue(v) {
-        return typeof v === 'string' ? "'" + v + "'" : String(v);
-    }
+    const persist = {
+        load: record.loaded ? 'loaded' : 'loading',
+        save: '',
+        detail: '',
+        timer: null,
+        saving: false,
+        again: false,  // another save was asked for while one was in flight
+    };
 
-    // Lines to paste back into smack_config.js and the current hero's file.
-    function buildExport(hero) {
-        const lines = ['smack_config.js -- replace the matching lines:'];
-        for (const key of Object.keys(DEFAULTS)) lines.push('    ' + key + ': ' + formatValue(S.get(key)) + ',');
-        if (hero) {
-            const chances = hero.effectiveVsChance();
-            const keys = Object.keys(chances).filter(k => k !== 'default')
-                .sort(byName);
-            const parts = ['default: ' + (typeof chances.default === 'number' ? chances.default : 100)];
-            for (const key of keys) parts.push(key + ': ' + chances[key]);
-            lines.push('');
-            lines.push(hero.id + '.js -- replace the vsChance line:');
-            lines.push('    vsChance: { ' + parts.join(', ') + ' },');
+    // Saved data comes from the browser's storage, so check its shape before trusting it.
+    function cleanSaved(text) {
+        const out = { changes: {}, vsChance: {} };
+        let data = null;
+        try { data = JSON.parse(text); } catch (e) { return out; }
+        if (!data || typeof data !== 'object') return out;
+        const values = data.values && typeof data.values === 'object' ? data.values : {};
+        for (const key of Object.keys(DEFAULTS)) {
+            if (typeof values[key] === typeof DEFAULTS[key]) out.changes[key] = values[key];
         }
-        return lines;
+        const chances = data.vsChance && typeof data.vsChance === 'object' ? data.vsChance : {};
+        for (const heroId of Object.keys(chances)) {
+            const map = chances[heroId];
+            if (!/^hero_\w+$/.test(heroId) || !map || typeof map !== 'object') continue;
+            for (const key of Object.keys(map)) {
+                const v = map[key];
+                if (key !== 'default' && !/^hero_\w+$/.test(key)) continue;
+                if (v !== null && !(typeof v === 'number' && v >= 0 && v <= 100)) continue;
+                out.vsChance[heroId] = out.vsChance[heroId] || {};
+                out.vsChance[heroId][key] = v;
+            }
+        }
+        return out;
     }
 
-    // ---------------------------------------------------------------- panel building blocks
+    function snapshot() {
+        return JSON.stringify({ v: 1, values: record.changes, vsChance: record.vsChance });
+    }
 
-    function makeLabel(parent, text, opts = {}) {
-        const label = $.CreatePanel('Label', parent, opts.id || '');
-        label.text = text;
-        label.style.color = opts.color || COLORS.text;
-        label.style.fontSize = (opts.size || 17) + 'px';
-        label.style.marginBottom = (opts.gap == null ? 6 : opts.gap) + 'px';
-        if (opts.bold) label.style.fontWeight = 'bold';
-        if (opts.width) label.style.width = opts.width;
-        else if (!opts.fit) label.style.width = '100%';
-        return label;
+    function refreshPanel() {
+        if (valid(ui.panel) && ui.panel.visible) render();
+    }
+
+    function scheduleSave() {
+        record.dirty = true;
+        // Until the saved copy is loaded, saving would overwrite it; loadSaved() saves afterwards.
+        if (persist.load !== 'loaded' || !$.SmackChatStorage) return;
+        persist.save = 'pending';
+        if (persist.timer) return;
+        persist.timer = $.Schedule(SAVE_DELAY, flushSave);
+    }
+
+    function flushSave() {
+        persist.timer = null;
+        if (isRetired()) return;
+        if (persist.saving) {
+            persist.again = true;
+            return;
+        }
+        persist.saving = true;
+        persist.save = 'saving';
+        record.dirty = false;
+        const text = snapshot();
+        $.SmackChatStorage.save(SAVE_KEY, text, error => {
+            persist.saving = false;
+            if (error) {
+                record.dirty = true;
+                persist.save = 'failed';
+                persist.detail = String(error);
+                log('save failed: ' + error);
+            } else {
+                persist.save = 'saved';
+                persist.detail = '';
+                log('saved ' + text);
+            }
+            if (persist.again) {
+                persist.again = false;
+                flushSave();
+            }
+            refreshPanel();
+        });
+    }
+
+    function mergeInto(target, saved) {
+        const early = Object.assign({}, target);  // changed this match before the load finished
+        for (const key of Object.keys(target)) delete target[key];
+        Object.assign(target, saved, early);
+    }
+
+    function loadSaved() {
+        const storage = $.SmackChatStorage;
+        if (!storage) {
+            persist.load = 'unavailable';
+            persist.detail = 'smack_storage.js is not loaded';
+            return;
+        }
+        if (record.loaded) {
+            // HUD reload within a match: memory is already up to date; finish any unsaved change.
+            if (record.dirty) scheduleSave();
+            return;
+        }
+        storage.load(SAVE_KEY, (error, value) => {
+            if (isRetired()) return;
+            if (error) {
+                persist.load = 'unavailable';
+                persist.detail = String(error);
+                log('could not load saved settings: ' + error);
+                refreshPanel();
+                return;
+            }
+            const saved = cleanSaved(value || '{}');
+            mergeInto(record.changes, saved.changes);
+            for (const heroId of Object.keys(saved.vsChance)) {
+                record.vsChance[heroId] = record.vsChance[heroId] || {};
+                mergeInto(record.vsChance[heroId], saved.vsChance[heroId]);
+            }
+            record.loaded = true;
+            persist.load = 'loaded';
+            log('loaded saved settings: ' + (value || '(nothing saved yet)'));
+            if (record.dirty) scheduleSave();
+            refreshPanel();
+        });
+    }
+
+    // ---------------------------------------------------------------- panel layout
+    //
+    // The panel's elements live in layout/smack_settings.xml and its look in
+    // styles/smack_settings.css. This script only loads that layout, fills in text, switches
+    // classes (listed at the top of the XML) and wires up the buttons.
+
+    // Tried in order until one loads. The first is the usual Source 2 form.
+    const LAYOUT_PATHS = [
+        'file://{resources}/layout/smack_settings.xml',
+        's2r://panorama/layout/smack_settings.vxml_c',
+    ];
+
+    function find(root, id) {
+        if (!valid(root)) return null;
+        const found = attempt(() => root.FindChildTraverse(id), null);
+        return valid(found) ? found : null;
+    }
+
+    function setClass(panel, name, on) {
+        if (!valid(panel)) return;
+        attempt(() => panel.SetHasClass(name, !!on));
+    }
+
+    function show(panel, on) {
+        setClass(panel, 'Hidden', !on);
+    }
+
+    function setText(panel, text) {
+        if (valid(panel)) panel.text = text;
+    }
+
+    // Text of a button's first Label.
+    function setButtonText(button, text) {
+        if (!valid(button)) return;
+        const kids = attempt(() => button.Children(), []) || [];
+        const label = kids.find(k => valid(k) && k.paneltype === 'Label') || kids[0];
+        setText(label, text);
     }
 
     function onClick(panel, fn) {
+        if (!valid(panel)) return;
         const handler = () => {
             try {
                 fn();
@@ -175,108 +319,84 @@
         }
     }
 
-    function makeButton(parent, text, fn, opts = {}) {
-        const button = $.CreatePanel('Button', parent, '');
-        button.style.backgroundColor = COLORS.button;
-        button.style.border = '1px solid ' + COLORS.border;
-        button.style.padding = '4px 12px';
-        button.style.marginRight = '8px';
-        button.style.marginBottom = '4px';
-        button.style.verticalAlign = 'center';
-        if (opts.width) button.style.width = opts.width;
-        makeLabel(button, text, { gap: 0, fit: !opts.width, color: opts.color, size: opts.size || 16 });
-        onClick(button, fn);
+    // Stand-ins for the XML snippets, used only if BLoadLayoutSnippet can't find them (not yet
+    // known in-game whether snippets resolve for panels made from this script). Keep them in step
+    // with the <snippets> in smack_settings.xml: same ids and classes.
+    function addClasses(panel, classes) {
+        for (const c of classes.split(' ')) if (c) attempt(() => panel.AddClass(c));
+    }
+    function addLabel(parent, id, classes, text) {
+        const label = $.CreatePanel('Label', parent, id);
+        addClasses(label, classes);
+        label.text = text || '';
+        return label;
+    }
+    function addButton(parent, id, classes, text) {
+        const button = $.CreatePanel('Button', parent, id);
+        addClasses(button, classes);
+        addLabel(button, '', '', text);
         return button;
     }
+    const SNIPPET_FALLBACKS = {
+        SmackEnemyRow: {
+            classes: 'SmackRow SmackEnemyRow',
+            build(p) {
+                addLabel(p, 'EnemyName', 'SmackRowName');
+                addButton(p, 'Minus', 'SmackButton SmackStep', '-');
+                addLabel(p, 'Value', 'SmackValue');
+                addButton(p, 'Plus', 'SmackButton SmackStep', '+');
+                addButton(p, 'UseDefault', 'SmackButton SmackWide', 'Use default');
+                addLabel(p, 'DefaultTag', 'SmackDefaultTag', 'default');
+                addButton(p, 'Preview', 'SmackButton', 'Preview');
+            },
+        },
+        SmackEnemyNoLines: { classes: 'SmackEnemyNoLines', build() {} },
+        SmackHeroPick: {
+            classes: 'SmackButton SmackHeroPick',
+            build(p) { addLabel(p, 'HeroPickName', ''); },
+        },
+    };
 
-    function makeRow(parent) {
-        const row = $.CreatePanel('Panel', parent, '');
-        row.style.flowChildren = 'right';
-        row.style.width = '100%';
-        row.style.marginBottom = '4px';
-        return row;
-    }
-
-    function makeHeading(parent, text) {
-        const h = makeLabel(parent, text, { size: 19, bold: true, color: COLORS.accent, gap: 6 });
-        h.style.marginTop = '10px';
-        return h;
-    }
-
-    // "Name   [-]  value  [+]" on one row. Returns the row so callers can add more to it.
-    function makeStepper(parent, name, valueText, onMinus, onPlus) {
-        const row = makeRow(parent);
-        const label = makeLabel(row, name, { width: '230px', gap: 0 });
-        label.style.verticalAlign = 'center';
-        makeButton(row, '-', onMinus, { width: '36px' });
-        const value = makeLabel(row, valueText, { width: '70px', gap: 0, bold: true });
-        value.style.verticalAlign = 'center';
-        value.style.textAlign = 'center';
-        makeButton(row, '+', onPlus, { width: '36px' });
-        return row;
-    }
-
-    function makeToggle(parent, name, key) {
-        const on = !!S.get(key);
-        const row = makeRow(parent);
-        const label = makeLabel(row, name, { width: '230px', gap: 0 });
-        label.style.verticalAlign = 'center';
-        makeButton(row, on ? 'ON' : 'OFF', () => {
-            S.set(key, !S.get(key));
-            render();
-        }, { width: '70px', color: on ? COLORS.on : COLORS.off });
-        return row;
+    // Makes a panel of `type` under `parent` from snippet `name` in smack_settings.xml.
+    function fromSnippet(type, parent, name) {
+        const panel = $.CreatePanel(type, parent, '');
+        if (attempt(() => panel.BLoadLayoutSnippet(name), false)) return panel;
+        if (!ui.snippetWarned) {
+            log('snippet ' + name + ' not found, using the built-in copy');
+            ui.snippetWarned = true;
+        }
+        const fallback = SNIPPET_FALLBACKS[name];
+        addClasses(panel, fallback.classes);
+        fallback.build(panel);
+        return panel;
     }
 
     // ---------------------------------------------------------------- panel content
 
-    const ui = { panel: null, body: null, preview: '', exportLines: null, storageResult: '', heroNote: '' };
+    const ui = { panel: null, preview: '', heroNote: '', confirmReset: false, snippetWarned: false };
+    const el = id => find(ui.panel, id);
 
-    // ---------------------------------------------------------------- saving test (TEST BUILD)
-    //
-    // Checks that smack_storage.js can keep a value across a full game restart: "Save test value"
-    // stores the current time; every time the panel opens it loads whatever was stored.
-
-    const STORAGE_TEST_KEY = 'test';
-
-    function storageLoadTest() {
-        const storage = $.SmackChatStorage;
-        if (!storage) return;
-        storage.load(STORAGE_TEST_KEY, (error, value) => {
-            ui.storageResult = error ? 'Load failed: ' + error
-                : value == null ? 'Nothing saved yet.'
-                : 'Saved value: ' + value;
-            render();
-        });
-    }
-
-    function storageSaveTest() {
-        const storage = $.SmackChatStorage;
-        if (!storage) return;
-        const value = 'saved at ' + new Date().toISOString();
-        ui.storageResult = 'Saving...';
-        render();
-        storage.save(STORAGE_TEST_KEY, value, error => {
-            ui.storageResult = error ? 'Save failed: ' + error : 'Saved: "' + value + '". Restart the game and open this panel.';
-            render();
-        });
-    }
-
-    function renderStorageTest(body) {
-        const storage = $.SmackChatStorage;
-        makeHeading(body, 'Saving test');
-        if (!storage) {
-            makeLabel(body, 'smack_storage.js is not loaded.', { color: COLORS.off });
-            return;
+    // One line at the top of the panel saying whether changes are being kept.
+    function renderSaveStatus() {
+        const p = S.saveStatus();
+        let text = 'Saved on this PC -- kept for future matches.';
+        let state = 'Good';
+        if (p.load === 'loading') {
+            text = 'Loading your saved settings...';
+            state = 'Busy';
+        } else if (p.load === 'unavailable') {
+            text = 'Saving is unavailable (' + p.detail + '). Changes last until this match ends.';
+            state = 'Bad';
+        } else if (p.save === 'pending' || p.save === 'saving') {
+            text = 'Saving...';
+            state = 'Busy';
+        } else if (p.save === 'failed') {
+            text = 'Last save failed (' + p.detail + '). It will try again on your next change.';
+            state = 'Bad';
         }
-        const s = storage.status();
-        const color = s.state === 'ready' ? COLORS.on : s.state === 'failed' ? COLORS.off : COLORS.text;
-        makeLabel(body, 'Connection: ' + s.state + (s.detail ? ' -- ' + s.detail : ''), { size: 15, color, gap: 3 });
-        if (ui.storageResult) makeLabel(body, ui.storageResult, { size: 15, gap: 3 });
-        const row = makeRow(body);
-        makeButton(row, 'Save test value', storageSaveTest);
-        makeButton(row, 'Load again', storageLoadTest);
-        makeButton(row, 'Refresh', () => render());
+        const label = el('SaveStatus');
+        setText(label, text);
+        for (const s of ['Good', 'Busy', 'Bad']) setClass(label, s, s === state);
     }
 
     function previewText(hero, victim) {
@@ -287,11 +407,17 @@
         return 'Preview (' + kind + '): ' + line;
     }
 
-    function renderGeneral(body) {
-        makeHeading(body, 'General');
-        makeToggle(body, 'SmackChat', 'enabled');
-        makeToggle(body, 'Debug log (console)', 'debug');
-        makeToggle(body, 'Objective probe (testing)', 'probe');
+    // Toggle button id in the XML -> setting key.
+    const TOGGLES = { EnabledToggle: 'enabled', DebugToggle: 'debug', ProbeToggle: 'probe' };
+
+    function renderGeneral() {
+        for (const id of Object.keys(TOGGLES)) {
+            const on = !!S.get(TOGGLES[id]);
+            const button = el(id);
+            setButtonText(button, on ? 'ON' : 'OFF');
+            setClass(button, 'On', on);
+            setClass(button, 'Off', !on);
+        }
     }
 
     const HOW_TEXT = {
@@ -303,191 +429,213 @@
         'none': 'not found',
     };
 
-    // "Your hero" + Refresh hero, and a manual pick when the HUD points at more than one hero.
-    function renderHero(body, info) {
+    // "Your hero", and a manual pick when the HUD points at more than one hero.
+    function renderHero(info) {
+        show(el('HeroSection'), !!info);
+        if (!info) return;
         const registry = $.SmackChatHeroes;
-        makeHeading(body, 'Your hero');
         const name = info.hero ? info.hero.name : 'none (no lines for this hero, or not detected)';
-        makeLabel(body, name + ' -- ' + (HOW_TEXT[info.how] || info.how),
-            { color: info.hero ? COLORS.text : COLORS.off, gap: 4 });
-        if (ui.heroNote) makeLabel(body, ui.heroNote, { size: 15, color: COLORS.accent, gap: 4 });
+        const heroName = el('HeroName');
+        setText(heroName, name + ' -- ' + (HOW_TEXT[info.how] || info.how));
+        setClass(heroName, 'Missing', !info.hero);
 
-        const row = makeRow(body);
-        makeButton(row, 'Refresh hero', () => {
-            const before = info.hero ? info.hero.id : null;
-            const after = registry.refreshLocal();
-            const now = after.hero ? after.hero.name : 'none';
-            ui.heroNote = (after.hero ? after.hero.id : null) === before
-                ? 'Refreshed -- still ' + now + '.' : 'Refreshed -- now ' + now + '.';
-            log('refresh hero: ' + before + ' -> ' + (after.hero ? after.hero.id : null) + ' (' + after.how +
-                ') shopClasses=[' + after.shopIds.join(',') + '] topBar=' + after.topBarId);
-            render();
-        });
+        const note = el('HeroNote');
+        setText(note, ui.heroNote);
+        show(note, !!ui.heroNote);
 
-        if (info.candidates.length > 1) {
-            makeLabel(body, 'The HUD shows more than one hero. Wrong one? Pick yours:',
-                { size: 14, color: COLORS.dim, gap: 4 });
-            const picks = makeRow(body);
-            for (const id of info.candidates.slice().sort(byName)) {
-                const current = info.hero && info.hero.id === id;
-                makeButton(picks, registry.nameOf(id), () => {
-                    registry.pinLocal(id);
-                    ui.heroNote = 'Using ' + registry.nameOf(id) + ' until you swap hero again.';
-                    log('hero picked by hand: ' + id);
-                    render();
-                }, { color: current ? COLORS.accent : COLORS.text });
-            }
+        const many = info.candidates.length > 1;
+        show(el('HeroPickHint'), many);
+        const picks = el('HeroPicks');
+        show(picks, many);
+        if (!valid(picks)) return;
+        attempt(() => picks.RemoveAndDeleteChildren());
+        if (!many) return;
+        for (const id of info.candidates.slice().sort(byName)) {
+            const button = fromSnippet('Button', picks, 'SmackHeroPick');
+            setText(find(button, 'HeroPickName'), registry.nameOf(id));
+            setClass(button, 'Current', info.hero && info.hero.id === id);
+            onClick(button, () => {
+                registry.pinLocal(id);
+                ui.heroNote = 'Using ' + registry.nameOf(id) + ' until you swap hero again.';
+                log('hero picked by hand: ' + id);
+                render();
+            });
         }
     }
 
-    function renderWeights(body, hero) {
+    function defaultChance(hero) {
+        const c = hero.effectiveVsChance();
+        return typeof c.default === 'number' ? c.default : 100;
+    }
+
+    function renderWeights(hero) {
         const registry = $.SmackChatHeroes;
-        if (!hero) {
-            makeHeading(body, 'Hero-specific lines');
-            makeLabel(body, 'Pick a hero first -- weights are per hero.', { color: COLORS.dim });
-            return;
-        }
-        makeHeading(body, 'Hero-specific lines -- playing as ' + hero.name);
-        makeLabel(body, 'Chance of sending a line written for that enemy instead of a general one. '
-            + 'Enemies marked "default" follow the default; change one to give it its own value.',
-            { size: 14, color: COLORS.dim });
+        setText(el('WeightsHeading'), hero ? 'Hero-specific lines -- playing as ' + hero.name : 'Hero-specific lines');
+        show(el('NoHeroNote'), !hero);
+        show(el('WeightsBody'), !!hero);
+        const list = el('EnemyList');
+        attempt(() => list.RemoveAndDeleteChildren());
+        if (!hero) return;
 
-        const defaultChance = () => {
-            const c = hero.effectiveVsChance();
-            return typeof c.default === 'number' ? c.default : 100;
-        };
-        const stepDefault = delta => () => {
-            S.setVsChance(hero.id, 'default', clamp(defaultChance() + delta, 0, 100));
-            render();
-        };
-        const stepVictim = (victim, delta) => () => {
-            S.setVsChance(hero.id, victim, clamp(hero.chanceVs(victim) + delta, 0, 100));
-            render();
-        };
-
-        makeStepper(body, 'Default for all enemies', defaultChance() + '%',
-            stepDefault(-CHANCE_STEP), stepDefault(CHANCE_STEP));
+        setText(el('DefaultValue'), defaultChance(hero) + '%');
 
         let victims = registry.enemies();
-        let source = 'this match\'s enemies';
+        let source = "this match's enemies";
         if (!victims.length) {
             // Top bar unreadable (or no match yet): offer every hero this hero has lines for.
             victims = Object.keys(hero.vsHero).filter(v => hero.hasLinesVs(v));
             source = 'every hero with lines (enemy team not found)';
         }
-        makeLabel(body, 'Per enemy -- ' + source + ':', { size: 14, color: COLORS.dim, gap: 4 });
+        setText(el('EnemySource'), 'Per enemy -- ' + source + ':');
+        const empty = el('NoEnemyLinesNote');
+        setText(empty, hero.name + ' has no hero-specific lines yet.');
+        show(empty, !victims.length);
+        if (!valid(list)) return;
+
+        const step = (victim, delta) => () => {
+            S.setVsChance(hero.id, victim, clamp(hero.chanceVs(victim) + delta, 0, 100));
+            render();
+        };
         victims.sort(byName);
         for (const victim of victims) {
             const name = registry.nameOf(victim);
             if (!hero.hasLinesVs(victim)) {
-                makeLabel(body, name + ' -- no specific lines, always general', { size: 15, color: COLORS.dim, gap: 4 });
+                const label = fromSnippet('Label', list, 'SmackEnemyNoLines');
+                label.text = name + ' -- no specific lines, always general';
                 continue;
             }
-            const row = makeStepper(body, name + ' (' + hero.vsHero[victim].length + ' lines)', hero.chanceVs(victim) + '%',
-                stepVictim(victim, -CHANCE_STEP), stepVictim(victim, CHANCE_STEP));
-            if (hero.hasOwnChance(victim)) {
-                // null drops the value (also one from the hero file) so it follows the default.
-                makeButton(row, 'Use default', () => {
-                    S.setVsChance(hero.id, victim, null);
-                    render();
-                }, { width: '120px' });
-            } else {
-                const tag = makeLabel(row, 'default', { width: '120px', gap: 0, size: 15, color: COLORS.dim });
-                tag.style.verticalAlign = 'center';
-                tag.style.marginRight = '8px';
-                tag.style.textAlign = 'center';
-            }
-            makeButton(row, 'Preview', () => {
+            const row = fromSnippet('Panel', list, 'SmackEnemyRow');
+            const own = hero.hasOwnChance(victim);
+            setClass(row, 'OwnValue', own);
+            setText(find(row, 'EnemyName'), name + ' (' + hero.vsHero[victim].length + ' lines)');
+            setText(find(row, 'Value'), hero.chanceVs(victim) + '%');
+            onClick(find(row, 'Minus'), step(victim, -CHANCE_STEP));
+            onClick(find(row, 'Plus'), step(victim, CHANCE_STEP));
+            // null drops the value (also one from the hero file) so it follows the default.
+            const useDefault = find(row, 'UseDefault');
+            show(useDefault, own);
+            onClick(useDefault, () => {
+                S.setVsChance(hero.id, victim, null);
+                render();
+            });
+            show(find(row, 'DefaultTag'), !own);
+            onClick(find(row, 'Preview'), () => {
                 ui.preview = previewText(hero, victim);
                 render();
             });
         }
-        if (!victims.length) makeLabel(body, hero.name + ' has no hero-specific lines yet.', { color: COLORS.dim });
     }
 
-    function renderExport(body) {
-        if (!ui.exportLines) return;
-        makeHeading(body, 'Export');
-        makeLabel(body, 'Also printed to the console. Paste into the files and rebuild to keep these settings.',
-            { size: 14, color: COLORS.dim, gap: 4 });
-        const text = ui.exportLines.join('\n');
-        // A TextEntry lets you select and copy; fall back to a label if it can't be created.
-        const entry = attempt(() => $.CreatePanel('TextEntry', body, 'SmackChatExportText', { multiline: 'true' }), null);
-        if (entry) {
-            entry.text = text;
-            entry.style.width = '100%';
-            entry.style.height = '150px';
-            entry.style.fontSize = '14px';
-            entry.style.color = COLORS.text;
-            entry.style.backgroundColor = '#000000aa';
-            entry.style.border = '1px solid ' + COLORS.border;
-        } else {
-            makeLabel(body, text, { size: 14 });
-        }
+    function currentHero() {
+        const info = $.SmackChatHeroes ? $.SmackChatHeroes.localInfo() : null;
+        return info ? info.hero : null;
     }
 
     function render() {
-        if (!valid(ui.body)) return;
-        attempt(() => ui.body.RemoveAndDeleteChildren());
-        const body = ui.body;
+        if (!valid(ui.panel) || !ui.panel.__smackChatLoaded) return;
         const info = $.SmackChatHeroes ? $.SmackChatHeroes.localInfo() : null;
-        const hero = info ? info.hero : null;
 
-        renderGeneral(body);
-        if (info) renderHero(body, info);
-        renderWeights(body, hero);
+        renderSaveStatus();
+        renderGeneral();
+        renderHero(info);
+        renderWeights(info ? info.hero : null);
 
-        if (ui.preview) makeLabel(body, ui.preview, { size: 16, color: COLORS.accent, gap: 4 }).style.marginTop = '8px';
+        const preview = el('PreviewText');
+        setText(preview, ui.preview);
+        show(preview, !!ui.preview);
 
-        const row = makeRow(body);
-        row.style.marginTop = '12px';
-        makeButton(row, 'Preview general line', () => {
+        const reset = el('ResetButton');
+        setButtonText(reset, ui.confirmReset ? 'Click again to reset everything' : 'Reset to defaults');
+        setClass(reset, 'Confirm', ui.confirmReset);
+    }
+
+    // Buttons that are always there; wired once when the layout loads.
+    function wireStaticButtons() {
+        for (const id of Object.keys(TOGGLES)) {
+            const key = TOGGLES[id];
+            onClick(el(id), () => {
+                S.set(key, !S.get(key));
+                render();
+            });
+        }
+        onClick(el('RefreshHeroButton'), () => {
+            const registry = $.SmackChatHeroes;
+            const before = currentHero();
+            const beforeId = before ? before.id : null;
+            const after = registry.refreshLocal();
+            const now = after.hero ? after.hero.name : 'none';
+            ui.heroNote = (after.hero ? after.hero.id : null) === beforeId
+                ? 'Refreshed -- still ' + now + '.' : 'Refreshed -- now ' + now + '.';
+            log('refresh hero: ' + beforeId + ' -> ' + (after.hero ? after.hero.id : null) + ' (' + after.how +
+                ') shopClasses=[' + after.shopIds.join(',') + '] topBar=' + after.topBarId);
+            render();
+        });
+        const stepDefault = delta => () => {
+            const hero = currentHero();
+            if (!hero) return;
+            S.setVsChance(hero.id, 'default', clamp(defaultChance(hero) + delta, 0, 100));
+            render();
+        };
+        onClick(el('DefaultMinus'), stepDefault(-CHANCE_STEP));
+        onClick(el('DefaultPlus'), stepDefault(CHANCE_STEP));
+        onClick(el('PreviewGeneralButton'), () => {
+            const hero = currentHero();
             ui.preview = hero ? previewText(hero, null) : 'Pick a hero first.';
             render();
         });
-        makeButton(row, 'Export', () => {
-            ui.exportLines = buildExport(hero);
-            for (const line of ui.exportLines) $.Msg('[SmackChat export] ' + line);
+        // Two clicks: this wipes every saved change, for every hero.
+        onClick(el('ResetButton'), () => {
+            if (!ui.confirmReset) {
+                ui.confirmReset = true;
+            } else {
+                S.reset();
+                ui.confirmReset = false;
+                ui.preview = 'All settings are back to the defaults.';
+            }
             render();
         });
-        makeButton(row, 'Undo match changes', () => {
-            S.reset();
-            ui.preview = '';
-            ui.exportLines = null;
-            render();
-        });
-        makeButton(row, 'Close', () => { ui.panel.visible = false; });
+        onClick(el('CloseButton'), () => { ui.panel.visible = false; });
+    }
 
-        renderExport(body);
-        renderStorageTest(body);
+    function loadLayout(panel) {
+        for (const path of LAYOUT_PATHS) {
+            const ok = attempt(() => panel.BLoadLayout(path, false, false), false);
+            // A layout that "loads" but is empty means the path didn't really resolve.
+            if (ok && find(panel, 'SaveStatus')) {
+                log('layout loaded from ' + path);
+                return true;
+            }
+            log('layout not loaded from ' + path);
+        }
+        return false;
+    }
+
+    // Shown instead of the panel if the layout file is missing from the VPK.
+    function showLayoutError(panel) {
+        const s = panel.style;
+        s.horizontalAlign = 'center';
+        s.verticalAlign = 'center';
+        s.flowChildren = 'down';
+        s.backgroundColor = '#14110df2';
+        s.padding = '20px';
+        s.zIndex = '100';
+        const label = $.CreatePanel('Label', panel, '');
+        label.text = 'SmackChat: the settings layout (smack_settings.xml) did not load. Rebuild the mod with tools/build.ps1.';
+        label.style.color = '#d9725b';
+        label.style.fontSize = '18px';
     }
 
     function buildPanel(menu) {
         const panel = $.CreatePanel('Panel', menu, PANEL_ID);
         panel.__smackChatGeneration = GENERATION;
-        panel.hittest = true;
-        const s = panel.style;
-        s.width = '720px';
-        s.height = 'fit-children';
-        s.maxHeight = '90%';
-        s.overflow = 'squish scroll';
-        s.horizontalAlign = 'center';
-        s.verticalAlign = 'center';
-        s.flowChildren = 'down';
-        s.backgroundColor = COLORS.panel;
-        s.border = '2px solid ' + COLORS.border;
-        s.padding = '20px';
-        s.zIndex = '100';
-
-        makeLabel(panel, 'SmackChat', { size: 28, bold: true, color: COLORS.accent, gap: 2 });
-        makeLabel(panel, 'Changes last until this match ends. Export to keep them.', { size: 14, color: COLORS.dim, gap: 4 });
-
-        const body = $.CreatePanel('Panel', panel, 'SmackChatSettingsBody');
-        body.style.flowChildren = 'down';
-        body.style.width = '100%';
-
         ui.panel = panel;
-        ui.body = body;
+        ui.snippetWarned = false;
+        if (loadLayout(panel)) {
+            panel.__smackChatLoaded = true;
+            wireStaticButtons();
+        } else {
+            showLayoutError(panel);
+        }
         log('panel built');
         return panel;
     }
@@ -505,13 +653,13 @@
         }
         if (!panel) panel = buildPanel(menu);
         else panel.visible = !panel.visible;
+        ui.panel = panel;
         // Re-read hero and enemies every time it opens; they change after the panel is built.
         if (panel.visible) {
             ui.preview = '';
             ui.heroNote = '';
-            ui.storageResult = 'Loading saved value...';
+            ui.confirmReset = false;
             render();
-            storageLoadTest();
         }
     }
 
@@ -535,7 +683,7 @@
         const label = $.CreatePanel('Label', button, '');
         label.text = 'SmackChat';
         attempt(() => label.AddClass('menuButtonLabel'));
-        label.style.color = COLORS.accent;
+        label.style.color = MENU_BUTTON_COLOR;
         onClick(button, togglePanel);
 
         const quit = childById(sub, 'quit');
@@ -564,5 +712,6 @@
     }
 
     log('loaded (generation ' + GENERATION + ')');
+    loadSaved();
     ensureLoop();
 })();

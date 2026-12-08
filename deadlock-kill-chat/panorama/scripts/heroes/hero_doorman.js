@@ -9,7 +9,7 @@ $.SmackChatHeroes.register({
         "Fear not, your respawn timer shall elapse before your feeble mind takes notice.",
         "The Baroness does not tolerate even the slightest breach of decorum.",
         "I eagerly await your next generous donation of souls to the Baroness' employ.",
-        "I implore you, one more donation and the Baroness’s renovations shall conclude.",
+        "I implore you, one more donation & the Baroness’s renovations shall conclude.",
         "Your creativity is abundant, yet so woefully misapplied.",
         "Fear not the void; you are destined to become quite a regular visitor.",
         "Fools, blinded by the ritual. You cannot see the Patron before you.",

@@ -1,4 +1,4 @@
-// SmackChat persistent storage -- TEST BUILD.
+// SmackChat persistent storage (confirmed working in-game 2026-12-08).
 //
 // Deadlock gives Panorama scripts no storage, but a CitadelHTMLPanel is a real (CEF) browser, and
 // its localStorage survives game restarts. So we open our own page, docs/bridge.html hosted on

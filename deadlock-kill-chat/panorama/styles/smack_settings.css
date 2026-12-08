@@ -1,0 +1,199 @@
+/*
+ * Look of the SmackChat settings panel (layout/smack_settings.xml). Edit freely and rebuild with
+ * tools/build.ps1.
+ *
+ * Panorama CSS is close to web CSS, with a few differences:
+ *   flow-children: down | right | none   instead of flexbox (stacks children)
+ *   horizontal-align / vertical-align    left|center|right, top|center|bottom
+ *   width/height: fit-children           size to the content; 100% fills the parent
+ *   visibility: collapse                 hides an element and frees its space
+ *
+ * Every rule starts with .SmackSettings so it beats the stock game styles.
+ *
+ * Colours used: text #e8e2d0, dim #8a8478, gold #f2c14e, green #7bc96f, red #d9725b,
+ * border #8c7a55, button #3a3226.
+ */
+
+/* ---------------------------------------------------------------- the panel */
+
+.SmackSettings
+{
+	width: 720px;
+	height: fit-children;
+	max-height: 90%;
+	overflow: squish scroll;
+	horizontal-align: center;
+	vertical-align: center;
+	flow-children: down;
+	background-color: #14110df2;
+	border: 2px solid #8c7a55;
+	padding: 20px;
+	z-index: 100;
+}
+
+.SmackSettings Label
+{
+	color: #e8e2d0;
+	font-size: 17px;
+}
+
+.SmackSettings .Hidden
+{
+	visibility: collapse;
+}
+
+/* ---------------------------------------------------------------- text */
+
+.SmackSettings .SmackTitle
+{
+	font-size: 28px;
+	font-weight: bold;
+	color: #f2c14e;
+	margin-bottom: 2px;
+}
+
+.SmackSettings .SmackHeading
+{
+	width: 100%;
+	font-size: 19px;
+	font-weight: bold;
+	color: #f2c14e;
+	margin-top: 10px;
+	margin-bottom: 6px;
+}
+
+.SmackSettings .SmackNote
+{
+	width: 100%;
+	font-size: 14px;
+	color: #8a8478;
+	margin-bottom: 4px;
+}
+
+.SmackSettings .SmackHighlight
+{
+	width: 100%;
+	font-size: 15px;
+	color: #f2c14e;
+	margin-bottom: 4px;
+}
+
+/* Save status line at the top. */
+.SmackSettings .SmackStatus
+{
+	width: 100%;
+	font-size: 14px;
+	margin-bottom: 4px;
+}
+.SmackSettings .SmackStatus.Good { color: #7bc96f; }
+.SmackSettings .SmackStatus.Busy { color: #e8e2d0; }
+.SmackSettings .SmackStatus.Bad  { color: #d9725b; }
+
+.SmackSettings .SmackHeroName
+{
+	width: 100%;
+	margin-bottom: 4px;
+}
+.SmackSettings .SmackHeroName.Missing { color: #d9725b; }
+
+.SmackSettings .SmackPreview
+{
+	width: 100%;
+	font-size: 16px;
+	color: #f2c14e;
+	margin-top: 8px;
+	margin-bottom: 4px;
+}
+
+/* ---------------------------------------------------------------- layout */
+
+.SmackSettings .SmackSection
+{
+	width: 100%;
+	flow-children: down;
+}
+
+.SmackSettings .SmackRow
+{
+	width: 100%;
+	flow-children: right;
+	margin-bottom: 4px;
+}
+
+.SmackSettings .SmackFooter
+{
+	margin-top: 12px;
+}
+
+/* Name column on the left of toggle and stepper rows. */
+.SmackSettings .SmackRowName
+{
+	width: 230px;
+	vertical-align: center;
+}
+
+/* ---------------------------------------------------------------- buttons */
+
+.SmackSettings .SmackButton
+{
+	background-color: #3a3226;
+	border: 1px solid #8c7a55;
+	padding: 4px 12px;
+	margin-right: 8px;
+	margin-bottom: 4px;
+	vertical-align: center;
+}
+
+.SmackSettings .SmackButton:hover
+{
+	background-color: #4d4232;
+}
+
+.SmackSettings .SmackButton Label
+{
+	font-size: 16px;
+	horizontal-align: center;
+}
+
+/* ON / OFF */
+.SmackSettings .SmackToggle { width: 70px; }
+.SmackSettings .SmackToggle.On Label  { color: #7bc96f; }
+.SmackSettings .SmackToggle.Off Label { color: #d9725b; }
+
+/* - and + */
+.SmackSettings .SmackStep { width: 36px; }
+
+.SmackSettings .SmackValue
+{
+	width: 70px;
+	vertical-align: center;
+	text-align: center;
+	font-weight: bold;
+}
+
+.SmackSettings .SmackWide { width: 120px; }
+
+.SmackSettings .SmackHeroPick.Current Label { color: #f2c14e; }
+
+.SmackSettings .SmackReset.Confirm Label { color: #d9725b; }
+
+/* ---------------------------------------------------------------- enemy list */
+
+/* "default" shown where the Use default button would be. */
+.SmackSettings .SmackDefaultTag
+{
+	width: 120px;
+	margin-right: 8px;
+	vertical-align: center;
+	text-align: center;
+	font-size: 15px;
+	color: #8a8478;
+}
+
+.SmackSettings .SmackEnemyNoLines
+{
+	width: 100%;
+	font-size: 15px;
+	color: #8a8478;
+	margin-bottom: 4px;
+}

@@ -18,7 +18,7 @@ no `GameUI` (so no `CustomUIConfig`), no `Game`/`Players`/`GameInterfaceAPI`. Gl
 `RegisterForUnhandledEvent`, `Schedule`, `CancelScheduled`, `Localize`, … Every match starts a
 fresh HUD, so script state (`globalThis`) resets each match. **But** a `CitadelHTMLPanel` is a
 real CEF browser whose `localStorage` survives restarts — that's how the QOLLOCK mod saves
-settings, and what `smack_storage.js` + `docs/bridge.html` do (TEST BUILD, see below). Mods can
+settings, and what `smack_storage.js` + `docs/bridge.html` do (see below). Mods can
 never write the `.js` files inside the VPK; those stay the defaults.
 
 ## Layout
@@ -28,6 +28,8 @@ deadlock-kill-chat/panorama/
   layout/hud_damage_impact.xml   Override of the stock damage-impact HUD layout (reconstructed
                                  with Source 2 Viewer). Only change vs. stock: it includes our
                                  scripts. This is the mod's entry point.
+  layout/smack_settings.xml      Settings panel layout (what's in it). Loaded by smack_settings.js.
+  styles/smack_settings.css      Settings panel look. Edit these two to restyle the panel.
   scripts/hud_lookup.js          Shared helper: $.ModHudLookup.find(id) walks known routes from
                                  Hud > HudCore to find native panels by id, with caching. Copied
                                  from a canonical source (tools/sync_hud_lookup.py, not in this repo).
@@ -38,8 +40,8 @@ deadlock-kill-chat/panorama/
   scripts/heroes/hero_*.js       One file per hero, named by internal name. Each calls
                                  $.SmackChatHeroes.register({ id, name, lines, vsChance, vsHero }).
   scripts/smack_storage.js       $.SmackChatStorage: persistent key/value storage through a
-                                 hidden CitadelHTMLPanel running docs/bridge.html. TEST BUILD.
-  scripts/smack_settings.js      Esc menu > SmackChat panel + $.SmackChatSettings (per-match).
+                                 hidden CitadelHTMLPanel running docs/bridge.html.
+  scripts/smack_settings.js      Esc menu > SmackChat panel + $.SmackChatSettings (saved via storage).
 docs/bridge.html                 Storage bridge web page, published with GitHub Pages (HTTPS).
   scripts/smack_chat.js          Kill detection + chat sending (CONFIG is technical tuning only).
   scripts/smack_probe.js         DEBUG-ONLY objective probe: logs HUD objective signals, sends nothing.
@@ -131,17 +133,26 @@ every `scripts/**/*.js` plus the layout and packs `dist/SmackChat.vpk` (CSDK + S
 ### In-game settings panel (smack_settings.js)
 
 Esc menu > **SmackChat** (button confirmed in-game with the test build; the full panel is
-untested in-game). Changes last **until the match ends**; Export prints them for the files.
-Built entirely from script (`$.CreatePanel` + inline `panel.style`; stock signature
-`$.CreatePanel(type, parent, id, props)`), so no CSS file needs compiling. Controls are
-buttons (`-`/`+` steppers, ON/OFF toggles) rather than `Slider`/`ToggleButton`, which would need
-stock CSS that may not apply to injected panels.
+untested in-game). Changes are **saved automatically** on this PC (see "Saved settings" below).
+**Layout + CSS** (moved out of JS 2026-12-08 so the user can edit the UI; headless-parse-checked
+only, not yet built or tried in-game): `layout/smack_settings.xml` holds the elements,
+`styles/smack_settings.css` the look. The script `BLoadLayout`s it onto the panel (tries
+`file://{resources}/layout/smack_settings.xml`, then `s2r://panorama/layout/smack_settings.vxml_c`;
+shows an error label if neither loads), finds elements by **id** with `FindChildTraverse`, sets
+text, switches classes (`Hidden`, `On`/`Off`, `Good`/`Busy`/`Bad`, `Missing`, `Current`, `Confirm`,
+`OwnValue` — listed atop the XML) and wires clicks once. Repeated rows (enemy rows, hero picks)
+come from `<snippets>` in the XML via `BLoadLayoutSnippet`; if that fails, `SNIPPET_FALLBACKS`
+in the script builds the same ids/classes (keep them in step). All CSS rules are prefixed
+`.SmackSettings` to beat stock styles. `build.ps1` now compiles every `styles/*.css` →
+`.vcss_c` and every `layout/*.xml`, and checks our layouts' script/style includes exist.
+Controls are buttons (`-`/`+` steppers, ON/OFF toggles) rather than `Slider`/`ToggleButton`,
+which would need stock CSS that may not apply to injected panels.
 - **Esc menu button** — `ensureButton()` adds `Button#SmackChatMenuButton` to
   `EscapeMenu > LeftStripe > Menu > SubOptions` above `#quit`, via `$.ModHudLookup.find('SubOptions')`,
   with stock classes `nav_menu_item minor` / `menuButtonLabel`. A 1s loop re-adds it and replaces
   buttons from older HUD loads (generation stamp).
-- **Panel** — `Panel#SmackChatSettingsPanel`, child of `#EscapeMenu` (hides with the menu). Body
-  (`#SmackChatSettingsBody`) is rebuilt by `render()` on every open and every change. Sections:
+- **Panel** — `Panel#SmackChatSettingsPanel`, child of `#EscapeMenu` (hides with the menu). `render()`
+  refreshes it on every open and every change (only the enemy list and hero picks are rebuilt). Sections:
   - General: SmackChat ON/OFF, debug log, objective probe.
   - Your hero (added 2026-11-27, untested in-game): shows the detected hero and where it was
     found (`localInfo().how`). **Refresh hero** (`refreshLocal()`) drops any manual pick and
@@ -155,17 +166,36 @@ stock CSS that may not apply to injected panels.
     value (sets the override to `null`, which `effectiveVsChance()` drops — also hides a value from
     the hero file). Then a Preview button. Enemies without vsHero lines are listed greyed out. If
     the enemy team can't be read, it lists every hero the local hero has lines for.
-  - Buttons: Preview general line, Export, Undo match changes, Close.
-  - Export: shows the text in a `TextEntry#SmackChatExportText` (for copying) and logs each line
-    as `[SmackChat export] ...`: the `smack_config.js` key lines and the hero's whole `vsChance` line.
+  - Top line: save status (`renderSaveStatus()`: saved / Saving... / loading / unavailable).
+  - Buttons: Preview general line, Reset to defaults (two clicks; wipes every saved change,
+    all heroes), Close. Export was removed once saving worked (2026-12-08).
   Clicks use `SetPanelEvent('onactivate', fn)`, falling back to `$.RegisterEventHandler('Activated')`.
 - **No ICU in Deadlock's V8** — `localeCompare` throws `RangeError: Internal error. Icu error.`
   (seen in-game). Avoid it and other locale APIs (`Intl`, `toLocale*`); sort with `byName()`.
 - **`$.SmackChatSettings`** — `get/set` (keys of `smack_config.js`), `vsChanceOverrides(heroId)`,
-  `setVsChance(heroId, key, n)`, `reset()`. Stored in the shared store under `SmackChatSettings`,
-  so it survives HUD reloads within a match.
+  `setVsChance(heroId, key, n)`, `reset()`, `saveStatus()`. The record lives in the shared store
+  under `SmackChatSettings` (`changes`, `vsChance`, `loaded`, `dirty`), so it survives HUD reloads
+  within a match.
 
-### Persistent storage (smack_storage.js + docs/bridge.html — TEST BUILD, built 2026-11-26)
+### Saved settings (built 2026-12-08, headless-tested only, not yet tried in-game)
+
+- `smack_config.js` and the hero files' `vsChance` are the **defaults**. The panel's changes are
+  saved through `$.SmackChatStorage` under key `settings` as
+  `{"v":1,"values":{changed config keys},"vsChance":{hero_xxx:{default|hero_yyy: n|null}}}`.
+  Only changes are stored: `set()` drops a key set back to the file default, so a default changed
+  in the files still reaches players who never touched it.
+- `loadSaved()` runs at script start (every match). Until the saved copy arrives (a few seconds)
+  the file defaults apply, and saving is held back so it can't overwrite the saved copy; changes
+  made in that window win over the loaded ones and are saved right after. A HUD reload in the same
+  match skips loading (`loaded` flag) and finishes any unsaved change (`dirty`).
+- Saves are debounced (`SAVE_DELAY` 0.5s), one in flight, re-run if changed meanwhile. A failed
+  save keeps `dirty` and retries on the next change.
+- `cleanSaved()` checks saved data before use: config keys must match the default's type, weights
+  0–100 or null, ids `hero_*`; anything else is skipped. Broken JSON = nothing saved.
+- Offline / page down: status `unavailable`, panel says changes last until the match ends.
+- The old test key `smackchat.test` is left in storage, unused.
+
+### Persistent storage (smack_storage.js + docs/bridge.html — confirmed in-game 2026-12-08)
 
 Same technique as QOLLOCK (github.com/civo7/QOLLOCK, `core/ql_storage_transport.js`, Apache-2.0;
 ours is written from scratch, not copied):
@@ -183,12 +213,11 @@ ours is written from scratch, not copied):
   stored as `smackchat.<key>`, values ≤ 20000 chars, refuses to run inside a frame.
 - API: `$.SmackChatStorage.save(key, str, cb)`, `load(key, cb)`, `remove(key, cb)`,
   `cb(error, value)`; `status()` → `{state, detail}`; `onReady(fn)`.
-- Settings panel "Saving test" section: shows connection state, loads key `test` on every open,
-  "Save test value" stores the current time. In-game test = save, fully restart, reopen panel.
-- Tested in headless Edge only: the real page (protocol + value surviving a browser restart) and
-  the mod against a fake CitadelHTMLPanel running the real page script. Not yet tried in-game.
-- Next, if it works in-game: save settings automatically on every panel change and load them at
-  match start (files stay the defaults), drop Export.
+- The user confirmed in-game (2026-12-08, with a since-removed "Saving test" panel section) that a
+  value saved before a full game restart loads again afterwards.
+- Each player's saves live in their own game's browser storage; GitHub only serves the page.
+  If the repo/Pages goes away or the account is renamed (origin changes), saving stops / saved
+  settings are stranded, and the mod falls back to the file defaults.
 - Settings panel generation is now a random id (`'g' + random + '_' + Date.now()`), not a
   counter — counters reset each match, so two loads could both be "1".
 
